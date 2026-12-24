@@ -5,8 +5,12 @@ import { gzipSync } from 'node:zlib'
 import assert from 'node:assert/strict'
 const pkg = JSON.parse(readFileSync('package.json'))
 const path = `${pkg.appid}.${pkg.version.replaceAll('.', '_')}.amr`
-const extract = name => execFileSync('tar', ['-xOf', path, name])
-assert.deepEqual(execFileSync('tar', ['-tf', path], {encoding:'utf8'}).trim().split(/\r?\n/).sort(), ['app.js','icon.png','manifest.json'])
+// Windows ships bsdtar (ZIP-capable); GNU tar on Linux cannot read AMR.
+const archive = name => process.platform === 'win32'
+  ? execFileSync('tar', name ? ['-xOf', path, name] : ['-tf', path])
+  : execFileSync('unzip', name ? ['-p', path, name] : ['-Z1', path])
+const extract = archive
+assert.deepEqual(archive().toString().trim().split(/\r?\n/).sort(), ['app.js','icon.png','manifest.json'])
 const manifest = JSON.parse(extract('manifest.json'))
 for (const key of ['appid','version','appName','icon']) assert.equal(manifest[key], pkg[key])
 assert.deepEqual(extract('icon.png'), readFileSync('icon.png'))
