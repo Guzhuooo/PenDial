@@ -1,6 +1,8 @@
 #pragma once
 
+#include <algorithm>
 #include <cstring>
+#include <vector>
 
 // Run in the foreground in a dedicated process. SIGINT/SIGTERM stop the loop.
 int input_loop();
@@ -33,6 +35,34 @@ struct Chord {
         if (!home || !power || fired) return false;
         fired = true;
         return true;
+    }
+};
+
+struct Edge {
+    long long micros;
+    bool home, down;
+};
+
+struct QueuedChord {
+    Chord chord;
+    bool home = false, power = false;
+
+    void sync(bool h, bool p) {
+        home = h;
+        power = p;
+        chord.fired = h && p;
+    }
+
+    bool consume(std::vector<Edge>& edges) {
+        std::stable_sort(edges.begin(), edges.end(), [](const Edge& a, const Edge& b) {
+            return a.micros < b.micros;
+        });
+        bool trigger = false;
+        for (auto e : edges) {
+            (e.home ? home : power) = e.down;
+            trigger |= chord.update(home, power);
+        }
+        return trigger;
     }
 };
 } // namespace pendial_input

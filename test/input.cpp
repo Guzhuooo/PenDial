@@ -24,6 +24,23 @@ int main() {
     assert(!chord.update(true, false));
     assert(chord.update(true, true));  // home first
 
+    QueuedChord keys;
+    // Both keys already up by poll time; queues read home-first.
+    std::vector<Edge> events{{20,true,true},{30,true,false},{10,false,true},{40,false,false}};
+    assert(keys.consume(events));
+    events = {{10,true,true},{20,true,false},{30,false,true},{40,false,false}};
+    assert(!keys.consume(events));
+    events = {{50,true,true}};
+    assert(!keys.consume(events));
+    events = {{70,true,false},{60,false,true}};
+    assert(keys.consume(events));
+    keys.sync(true, true); // lost events: don't fire on a snapshot
+    events = {{80,false,false},{90,false,true}};
+    assert(!keys.consume(events));
+    keys.sync(false, false);
+    events = {{100,false,true},{110,true,true}};
+    assert(keys.consume(events));
+
     IdleExit idle;
     assert(!idle.update(0, 0));
     assert(!idle.update(1, 0));
@@ -33,5 +50,5 @@ int main() {
     assert(!idle.update(-1, 0)); // access error isn't absence
     assert(!idle.update(0, 0));
     assert(idle.update(0, 0));
-    std::puts("input: screen, chord, idle exit OK");
+    std::puts("input: screen, chord, queued overlap, resync, idle exit OK");
 }

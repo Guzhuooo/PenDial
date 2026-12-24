@@ -2,5 +2,6 @@
 node_modules/
 *.amr
 build/
+build2/
 src/binary.js
 *.log

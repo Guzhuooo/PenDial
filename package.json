@@ -1,0 +1,18 @@
+{
+  "name": "pendial",
+  "appName": "笔端调节",
+  "appid": "8003562000028060",
+  "version": "1.0.1",
+  "description": "Y02 显示、按键与电源管理",
+  "icon": "icon.png",
+  "quickjs": { "version": "20200705", "bigNum": false },
+  "simulator": { "path": "", "page": "index" },
+  "single-js-bundle": true,
+  "scripts": {
+    "test": "node --test test",
+    "build": "node scripts/embed.mjs && aiot-cli build",
+    "package": "node scripts/embed.mjs && aiot-cli build -c -p && node scripts/check.mjs"
+  },
+  "devDependencies": { "aiot-vue-cli": "1.0.32" },
+  "dependencies": {}
+}

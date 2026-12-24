@@ -10,6 +10,7 @@
 #include <linux/input.h>
 #include <poll.h>
 #include <sys/file.h>
+#include <sys/inotify.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -57,6 +58,30 @@ Screen screen() {
     return n > 0 && n == ssize_t(std::strlen(value)) ? parse_screen(value) : Screen::unknown;
 }
 
+// Watch the parent as the firmware may replace the file via rename.
+// The periodic read remains active if the kernel lacks inotify support.
+int watchScreen() {
+    int fd = inotify_init1(IN_CLOEXEC | IN_NONBLOCK);
+    if (fd >= 0 && inotify_add_watch(fd, "/tmp", IN_CLOSE_WRITE | IN_MOVED_TO |
+                                      IN_DELETE | IN_MOVED_FROM) < 0) {
+        close(fd);
+        return -1;
+    }
+    return fd;
+}
+
+bool screenChanged(int fd) {
+    alignas(inotify_event) char buf[4096];
+    ssize_t size = read(fd, buf, sizeof(buf));
+    for (ssize_t pos = 0; pos < size;) {
+        auto* ev = reinterpret_cast<const inotify_event*>(buf + pos);
+        if ((ev->mask & IN_Q_OVERFLOW) || (ev->len && !std::strcmp(ev->name, ".screen_state")))
+            return true;
+        pos += sizeof(*ev) + ev->len;
+    }
+    return false;
+}
+
 // Y02: use the stable by-path names, never assume event numbering. Check
 // capabilities before grabbing: the head must be the only key on led_control.
 struct Key {
@@ -99,6 +124,22 @@ struct Key {
         ssize_t n = read(fd, batch, sizeof(batch));
         return n > 0 || (n < 0 && (errno == EAGAIN || errno == EINTR));
     }
+
+    bool collect(std::vector<Edge>& edges, bool& dropped) const {
+        input_event events[32];
+        for (;;) {
+            ssize_t n = read(fd, events, sizeof(events));
+            if (n < 0 && errno == EINTR) continue;
+            if (n < 0 && errno == EAGAIN) return true;
+            if (n <= 0) return false;
+            for (size_t i = 0; i < size_t(n) / sizeof(input_event); ++i) {
+                const auto& e = events[i];
+                if (e.type == EV_SYN && e.code == SYN_DROPPED) dropped = true;
+                if (!dropped && e.type == EV_KEY && e.code == code && (e.value == 0 || e.value == 1))
+                    edges.push_back({e.time.tv_sec * 1000000LL + e.time.tv_usec, code == KEY_HOME, e.value == 1});
+            }
+        }
+    }
 };
 
 struct Tip {
@@ -114,11 +155,14 @@ struct Tip {
         if (enabled != 1) { release(); return enabled; }
         auto display = screen();
         if (display == Screen::unknown) { release(); return -1; }
-        if (display == Screen::on && grabbed) release();
         if (!head.connect()) return -1;
-        if (display == Screen::off && !grabbed) {
-            if (ioctl(head.fd, EVIOCGRAB, 1) < 0) { release(); return -1; }
-            grabbed = true;
+        bool want = display == Screen::off;
+        if (want != grabbed) {
+            bool pressed;
+            if (!head.down(pressed)) { release(); return -1; }
+            if (pressed) return 1; // finish the pair on the same side of the grab
+            if (ioctl(head.fd, EVIOCGRAB, int(want)) < 0) { release(); return -1; }
+            grabbed = want;
         }
         return 1; // armed on a lit screen, exclusive only while dark
     }
@@ -169,13 +213,24 @@ struct Capture {
 struct Shots {
     Key home{"/dev/input/by-path/gpio-keys", KEY_HOME};
     Key power{"/dev/input/by-path/rk805-pwrkey", KEY_POWER};
-    Chord chord;
+    QueuedChord chord;
     Capture capture;
 
     void disconnect() {
         home.reset();
         power.reset();
         chord = {};
+    }
+
+    bool connect() {
+        if (home.fd >= 0 && power.fd >= 0) return true;
+        int clock = CLOCK_MONOTONIC;
+        bool h, p;
+        if (!home.connect() || !power.connect() ||
+            ioctl(home.fd, EVIOCSCLOCKID, &clock) < 0 || ioctl(power.fd, EVIOCSCLOCKID, &clock) < 0 ||
+            !home.down(h) || !power.down(p)) return false;
+        chord.sync(h, p);
+        return true;
     }
 
     int refresh(int enabled) {
@@ -185,7 +240,7 @@ struct Shots {
             capture.failed = false;
             return enabled;
         }
-        if (!home.connect() || !power.connect() || access(cli, X_OK) != 0 ||
+        if (!connect() || access(cli, X_OK) != 0 ||
             (mkdir(directory, 0700) != 0 && errno != EEXIST) || access(directory, W_OK | X_OK) != 0) {
             disconnect();
             return -1;
@@ -195,14 +250,19 @@ struct Shots {
 
     bool observe(short h, short p) {
         if (!h && !p) return true;
-        bool a, b;
-        // Poll wakes on either key. Query both actual states rather than
-        // ordering queued events across devices or retaining dropped releases.
-        if (!home.drain(h) || !power.drain(p) || !home.down(a) || !power.down(b)) {
+        std::vector<Edge> edges;
+        bool dropped = false;
+        if (((h | p) & (POLLERR | POLLHUP | POLLNVAL)) ||
+            !home.collect(edges, dropped) || !power.collect(edges, dropped)) {
             disconnect();
             return false;
         }
-        if (chord.update(a, b)) capture.start();
+        // Discard both queues on overflow, including a possibly incomplete
+        // SYN_REPORT frame. Reopen and seed from EVIOCGKEY without firing.
+        if (dropped) {
+            disconnect();
+            if (!connect()) { disconnect(); return false; }
+        } else if (chord.consume(edges)) capture.start();
         return true;
     }
 };
@@ -211,7 +271,10 @@ struct Shots {
 int input_loop() {
     int lock = open("/tmp/pendial-run/input.lock", O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
     if (lock < 0) return 1;
-    if (flock(lock, LOCK_EX | LOCK_NB) != 0) {
+    // This is the background watch process, never the UI caller. Give a
+    // retiring watcher a bounded window to finish cleanup and drop its lock.
+    for (int tries = 0; flock(lock, LOCK_EX | LOCK_NB) != 0; ++tries) {
+        if (errno == EWOULDBLOCK && tries < 10) { poll(nullptr, 0, 25); continue; }
         int rc = errno == EWOULDBLOCK ? 0 : 1;
         close(lock);
         return rc;
@@ -229,6 +292,7 @@ int input_loop() {
     Tip tip;
     Shots shots;
     IdleExit idle;
+    int notify = watchScreen();
     int rc = 0;
     auto next = Clock::now();
     while (!stopped) {
@@ -241,21 +305,23 @@ int input_loop() {
             if (idle.update(t, s)) break;
         }
         pollfd fds[] = {{tip.head.fd, POLLIN, 0}, {shots.home.fd, POLLIN, 0},
-                        {shots.power.fd, POLLIN, 0}};
+                        {shots.power.fd, POLLIN, 0}, {notify, POLLIN, 0}};
         auto timeout = std::chrono::ceil<std::chrono::milliseconds>(next - Clock::now()).count();
         if (timeout <= 0) continue;
-        if (poll(fds, 3, int(timeout)) < 0) {
+        if (poll(fds, 4, int(timeout)) < 0) {
             if (errno == EINTR) continue;
             rc = 1;
             break;
         }
         if (stopped) break;
+        bool changed = (fds[3].revents & POLLIN) && screenChanged(notify);
         if (!tip.head.drain(fds[0].revents)) {
             tip.release();
             tipFlag.publish(-1);
-        }
+        } else if (changed || fds[0].revents) tipFlag.publish(tip.refresh(tipFlag.requested()));
         if (!shots.observe(fds[1].revents, fds[2].revents)) shotFlag.publish(-1);
     }
+    if (notify >= 0) close(notify);
     tip.release();
     shots.refresh(0);
     tipFlag.publish(0);
