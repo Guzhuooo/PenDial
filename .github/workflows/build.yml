@@ -1,0 +1,16 @@
+name: Y02 native
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y g++-aarch64-linux-gnu
+      - run: bash build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: y02-aarch64
+          path: build/pendial
+          if-no-files-found: error

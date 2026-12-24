@@ -1,0 +1,6 @@
+.falcon*
+node_modules/
+*.amr
+build/
+src/binary.js
+*.log
