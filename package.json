@@ -1,8 +1,8 @@
 {
-  "name": "pendial",
-  "appName": "笔端调节",
+  "name": "scene",
+  "appName": "Scene",
   "appid": "8003562000028060",
-  "version": "1.0.1",
+  "version": "1.1.1",
   "description": "Y02 显示、按键与电源管理",
   "icon": "icon.png",
   "quickjs": { "version": "20200705", "bigNum": false },

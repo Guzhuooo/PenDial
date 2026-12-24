@@ -1,4 +1,5 @@
 #include "input.h"
+#include "screenshot.h"
 
 #include <cerrno>
 #include <chrono>
@@ -21,7 +22,6 @@ using Clock = std::chrono::steady_clock;
 using namespace std::chrono_literals;
 
 constexpr char cli[] = "/usr/bin/miniapp_cli";
-constexpr char directory[] = "/userdata/PenDial";
 volatile sig_atomic_t stopped = 0;
 void stop(int) { stopped = 1; }
 
@@ -178,11 +178,7 @@ struct Capture {
 
     void start() {
         if (pid > 0) return;
-        std::snprintf(path, sizeof(path), "%s/shot-%lld-XXXXXX.png", directory,
-                      static_cast<long long>(time(nullptr)));
-        int fd = mkstemps(path, 4);
-        if (fd < 0) { failed = true; return; }
-        close(fd);
+        if (!reserveShot(directory, path, sizeof(path), time(nullptr))) { failed = true; return; }
         deadline = Clock::now() + 5s;
         pid = fork();
         if (pid == 0) {
