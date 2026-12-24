@@ -6,11 +6,7 @@
 #include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
-#if __has_include("policy.h")
 #include "policy.h"
-#else
-static int policy(int) { return -1; }
-#endif
 
 static bool target() {
     char name[64]{};
@@ -46,6 +42,7 @@ int main(int argc, char **argv) {
         if (!strcmp(argv[2], "-1")) result = policy(-1);
         if (!strcmp(argv[2], "1")) result = policy(1);
         if (!strcmp(argv[2], "0")) result = policy(0);
+        if (!strcmp(argv[2], "2")) result = policy(2);
     }
     if (result < 0) return 1;
     printf("%d\n", result);

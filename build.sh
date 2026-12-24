@@ -5,6 +5,8 @@ gcc -std=c11 -Wall -Wextra -Werror test/cpu.c native/cpu.c -o build/cpu-test
 (cd "$(mktemp -d)"; "$OLDPWD/build/cpu-test")
 g++ -std=c++17 -Wall -Wextra test/input.cpp -o build/input-test
 build/input-test
+g++ -std=c++17 -Wall -Wextra test/policy.cpp -o build/policy-test
+build/policy-test
 aarch64-linux-gnu-gcc -Os -Wall -Wextra -c native/cpu.c -o build/cpu.o
 aarch64-linux-gnu-g++ -std=c++17 -Os -Wall -Wextra native/*.cpp build/cpu.o -o build/pendial
 aarch64-linux-gnu-strip build/pendial
